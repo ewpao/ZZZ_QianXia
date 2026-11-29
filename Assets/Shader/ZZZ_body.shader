@@ -15,10 +15,14 @@ Shader "ZZZ/ZZZ_body"
         [Space(30)]
 
         [Header(MatCap)]
+        [Toggle(_USE_MATCAP)] _UseMatCap("Use MatCap", Float) = 0 //MatCap 总开关
         [NoScaleOffset] _MatCapMap("MatCap Map", 2D) = "black" {} //MatCap 贴图（用视图空间法线采样的球面光照图）
-        _MatCapStrength("MatCap Strength", Range(0, 2)) = 1.0 //MatCap 叠加强度
         [ToggleUI] _UseMatCapMask("Use MatCap Mask(A map B Channel)", Float) = 1
         [NoScaleOffset] _MatCapMaskTex("MatCap Mask Tex", 2D) = "white"{}
+        [Enum(AlphaBlended,0,Add,1,Overlay,2)] _MatCapBlendMode("MatCap Blend Mode", Float) = 0
+        _MatCapColorTint("MatCap Alpha Tint", Color) = (1,1,1,1)
+        _MatCapColorBurst("MatCap Color Burst", Range(0,5)) = 1
+        _MatCapAlphaBurst("MatCap Alpha Burst", Range(0,5)) = 1
 
         [Space(30)]
 
@@ -198,8 +202,12 @@ Shader "ZZZ/ZZZ_body"
                 float _BlueBiasStrength;
 
                 // MatCap
-                half _MatCapStrength;
+                half _UseMatCap;
                 half _UseMatCapMask;
+                half _MatCapBlendMode;
+                half4 _MatCapColorTint;
+                half _MatCapColorBurst;
+                half _MatCapAlphaBurst;
 
                 // 7 段色阶颜色与 6 条交界 (MultiBandNormalShadow)
                 float4 _DeepColor;
@@ -355,6 +363,7 @@ Shader "ZZZ/ZZZ_body"
                 #pragma vertex vert
                 #pragma fragment frag
                 #pragma shader_feature_local _USE_NORMAL_MAP
+                #pragma shader_feature_local_fragment _USE_MATCAP
                 #pragma shader_feature_local_fragment _USE_MATERIAL_REGIONS
                 #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
                 #pragma multi_compile_fragment _ _SHADOWS_SOFT
@@ -490,12 +499,20 @@ Shader "ZZZ/ZZZ_body"
                     // 应用遮罩
                     rimIntensity = lerp(0.0, rimIntensity, rimRatio);
 
-                    // Matcap
-                    half2 matcapUV = saturate(mul((float3x3)UNITY_MATRIX_V, N)* 0.5 + 0.5);
-                    half4 matcapcolor = SAMPLE_TEXTURE2D(_MatCapMap, sampler_MatCapMap, matcapUV);
-                    half3 matcapmask = (_UseMatCapMask > 0.5) ? SAMPLE_TEXTURE2D(_MatCapMaskTex,sampler_MatCapMaskTex, i.uv0).b : 1.0;
-                    half matcapalpha = saturate(matcapcolor.a* matcapmask* _MatCapStrength);
-                    half3 albedo = lerp(basecolor,matcapcolor,matcapalpha);
+                    // MatCap：先混入 albedo，再统一乘光照
+                    half  matcapMask    = 0.0;
+                    half3 matcapPreview = 0.0;
+                    half3 albedo        = basecolor.rgb;
+                    #if defined(_USE_MATCAP)
+                        half4 matcapSample = SAMPLE_TEXTURE2D(_MatCapMap, sampler_MatCapMap, CalcMatCapUV(N));
+                        matcapMask = (_UseMatCapMask > 0.5)
+                            ? SAMPLE_TEXTURE2D(_MatCapMaskTex, sampler_MatCapMaskTex, i.normalAndRampUV.zw).b
+                            : 1.0;
+                        matcapPreview = matcapSample.rgb * _MatCapColorTint.rgb * _MatCapColorBurst
+                                    * saturate(matcapSample.a * matcapMask * _MatCapAlphaBurst);
+                        albedo = ApplyMatCapBlend(albedo, matcapSample, _MatCapColorTint.rgb,
+                                                _MatCapColorBurst, _MatCapAlphaBurst, matcapMask, _MatCapBlendMode);
+                    #endif
 
 
                     // ⑥ 颜色合成：主光乘 7 段配色 + SH 环境光，再乘底色
@@ -503,7 +520,7 @@ Shader "ZZZ/ZZZ_body"
                     float ambientStrength = lerp(_AmbientStrength, _ClothAmbientStrength, clothMask);
                     half3 direct  = palette * light.color * light.distanceAttenuation * directStrength;
                     half3 ambient = max(0.0, SampleSH(N)) * ambientStrength * ao;
-                    half3 color   = albedo.rgb * (direct + ambient);
+                    half3 color   = albedo * (direct + ambient);
 
                     // 叠加边缘光
                     color.rgb += _RimColor.rgb * rimIntensity * _RimIntensity;
@@ -538,6 +555,8 @@ Shader "ZZZ/ZZZ_body"
                         half gray = saturate(x * 0.5 + 0.5);
                         return half4(gray, gray, gray, 1.0);
                     }
+                    if (_DebugMode == 9)  return half4(matcapMask.xxx, 1.0);  // 遮罩范围
+                    if (_DebugMode == 10) return half4(matcapPreview, 1.0);   // MatCap 实际贡献
 
                     return half4(color, basecolor.a);
                 }

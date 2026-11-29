@@ -93,4 +93,30 @@ float3 EvaluateMultiBandPalette(
     return  lerp(color, brightColor,     BandTransition(x, c6, width6, pixelWidth));
 }
 
+// 世界法线 -> 观察空间 -> [0,1] 的 MatCap UV
+float2 CalcMatCapUV(float3 normalWS)
+{
+    float2 normalVS = mul((float3x3)UNITY_MATRIX_V, normalWS).xy;
+    return saturate(normalVS * 0.5 + 0.5);
+}
+
+// blendMode: 0 AlphaBlended / 1 Add / 2 Overlay
+float3 ApplyMatCapBlend(float3 albedo, float4 matcapSample, float3 colorTint,
+                        float colorBurst, float alphaBurst, float mask, float blendMode)
+{
+    float3 mcColor = matcapSample.rgb * colorTint;
+    float  mcAlpha = saturate(matcapSample.a * mask * alphaBurst);
+
+    if (blendMode < 0.5)
+        return lerp(albedo, mcColor * colorBurst, mcAlpha);
+    if (blendMode < 1.5)
+        return albedo + mcColor * mcAlpha * colorBurst;
+
+    float3 boosted = saturate((mcColor - 0.5) * colorBurst + mcColor);
+    float3 over    = lerp(0.5, boosted, mcAlpha);
+    float3 low     = 2.0 * albedo * over;
+    float3 high    = 1.0 - 2.0 * (1.0 - albedo) * (1.0 - over);
+    return lerp(low, high, step(0.5, albedo));
+}
+
 #endif // ZZZ_USER_INCLUDED

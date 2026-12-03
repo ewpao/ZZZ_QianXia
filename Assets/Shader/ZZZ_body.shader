@@ -23,7 +23,16 @@ Shader "ZZZ/ZZZ_body"
         _MatCapColorTint("MatCap Alpha Tint", Color) = (1,1,1,1)
         _MatCapColorBurst("MatCap Color Burst", Range(0,5)) = 1
         _MatCapAlphaBurst("MatCap Alpha Burst", Range(0,5)) = 1
+        [Space(30)]
 
+        [Header(Local Emission And Bloom)]
+        [Toggle(_USE_LOCAL_BLOOM)] _UseLocalBloom("Use Local Bloom", Float) = 0
+        [ToggleUI] _UseSurfaceEmission("Use Surface Emission", Float) = 0
+        [ToggleUI] _UseEmissionMask("Use Emission Mask (B Channel / Gray)", Float) = 1
+        [NoScaleOffset] _EmissionMaskTex("Emission Mask Tex", 2D) = "white" {}
+        [HDR] _EmissionColor("Emission Color", Color) = (1, 1, 1, 1)
+        _EmissionSurfaceIntensity("Emission Surface Intensity", Range(0,3)) = 0.5
+        _LocalBloomIntensity("Local Bloom Intensity", Range(0,5)) = 1.5
         [Space(30)]
 
         [Header(Material Regions)]
@@ -174,6 +183,7 @@ Shader "ZZZ/ZZZ_body"
             TEXTURE2D(_NormalMap);          SAMPLER(sampler_NormalMap);
             TEXTURE2D(_MatCapMap);          SAMPLER(sampler_MatCapMap);
             TEXTURE2D(_MatCapMaskTex);      SAMPLER(sampler_MatCapMaskTex);
+            TEXTURE2D(_EmissionMaskTex);    SAMPLER(sampler_EmissionMaskTex);
 
             // 材质属性常量缓冲区
             CBUFFER_START(UnityPerMaterial)
@@ -208,6 +218,14 @@ Shader "ZZZ/ZZZ_body"
                 half4 _MatCapColorTint;
                 half _MatCapColorBurst;
                 half _MatCapAlphaBurst;
+
+                // Local Emission & Bloom
+                half _UseLocalBloom;
+                half _UseSurfaceEmission;
+                half _UseEmissionMask;
+                half4 _EmissionColor;
+                half _EmissionSurfaceIntensity;
+                half _LocalBloomIntensity;
 
                 // 7 段色阶颜色与 6 条交界 (MultiBandNormalShadow)
                 float4 _DeepColor;
@@ -531,6 +549,12 @@ Shader "ZZZ/ZZZ_body"
                     half3 specInner = lerp(color.rgb, color.rgb + specularMap.a, saturate(x));
                     color.rgb = lerp(color.rgb, specInner, specWeight * _SpecularPower);
 
+                    if (_UseSurfaceEmission > 0.5 && _EmissionSurfaceIntensity > 0.0)
+                    {
+                        half emissionMask = (_UseEmissionMask > 0.5) ? SAMPLE_TEXTURE2D(_EmissionMaskTex, sampler_EmissionMaskTex, i.normalAndRampUV.zw).b : 1.0;
+                        color += basecolor.rgb * _EmissionColor.rgb * emissionMask * _EmissionSurfaceIntensity;
+                    }
+
                     // ===== 调试可视化（_DebugMode 下拉，0=正常渲染）=====
                     if (_DebugMode == 1) // 顶点色
                         return half4(vertexcolor.rgb, 1.0);
@@ -737,6 +761,60 @@ Shader "ZZZ/ZZZ_body"
                         clip(alpha - _Cutoff);
                     }
                     return input.positionCS.z;
+                }
+            ENDHLSL
+        }
+
+        Pass // LocalBloom：只输出需要局部泛光的区域（供自定义 RendererFeature 收集）
+        {
+            Name "LocalBloom"
+            Tags { "LightMode" = "LocalBloom" }
+
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+
+            HLSLPROGRAM
+                #pragma vertex vertLocalBloom
+                #pragma fragment fragLocalBloom
+                #pragma shader_feature_local _USE_LOCAL_BLOOM
+
+                struct BloomVaryings
+                {
+                    float4 positionCS : SV_POSITION;
+                    float2 uv0        : TEXCOORD0;
+                    float2 rawUV      : TEXCOORD1;
+                };
+
+                BloomVaryings vertLocalBloom(Attributes input)
+                {
+                    BloomVaryings output = (BloomVaryings)0;
+                    #if defined(_USE_LOCAL_BLOOM)
+                        output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
+                        output.uv0        = TRANSFORM_TEX(input.uv0, _BaseMap);
+                        output.rawUV      = input.uv0;
+                    #else
+                        // 未开启局部泛光的材质直接退化为 0，顶点阶段就裁掉，不进片元着色器
+                        output.positionCS = 0;
+                    #endif
+                    return output;
+                }
+
+                half4 fragLocalBloom(BloomVaryings input) : SV_TARGET
+                {
+                    #if defined(_USE_LOCAL_BLOOM)
+                        half4 basecolor = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv0) * _MixColor;
+                        basecolor.a *= _Opacity;
+                        if (_AlphaClip > 0.5) clip(basecolor.a - _Cutoff);
+
+                        half emissionMask = (_UseEmissionMask > 0.5) ? SAMPLE_TEXTURE2D(_EmissionMaskTex, sampler_EmissionMaskTex, input.rawUV).b : 1.0;
+
+                        // 写入独立泛光缓冲的初始光能量（由 _LocalBloomIntensity 独立控制）
+                        half3 bloomColor = basecolor.rgb * _EmissionColor.rgb * emissionMask * _LocalBloomIntensity;
+                        return half4(bloomColor, 1.0);
+                    #else
+                        return 0;
+                    #endif
                 }
             ENDHLSL
         }
